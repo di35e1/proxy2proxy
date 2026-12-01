@@ -196,7 +196,7 @@ func routeLatencyMedianLocked() (int64, bool) {
 
 func routePingTextLocked(cfg upstreamConfig, label string) string {
 	if ms, ok := routeLatencyMedianLocked(); ok {
-		return fmt.Sprintf("🟢 %s (%s): доступен (%d мс)", cfg.label, displayRouteLabel(label), ms)
+		return fmt.Sprintf("🟢 %s (%s): доступен (CONNECT %d мс)", cfg.label, displayRouteLabel(label), ms)
 	}
 	return fmt.Sprintf("🟢 %s (%s): доступен", cfg.label, displayRouteLabel(label))
 }

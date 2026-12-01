@@ -107,10 +107,13 @@ func TestRoutePingTextIncludesUDPIndicator(t *testing.T) {
 
 	cfg := upstreamConfig{label: "proxy"}
 	passiveSuccessMu.Lock()
+	routeLatencySamples = [3]int64{20, 0, 0}
+	routeLatencyCount = 1
+	routeLatencyAt = time.Now()
 	text := routePingTextLocked(cfg, "en0 Wi-Fi")
 	passiveSuccessMu.Unlock()
 
-	if text != "🟢 proxy (en0 Wi-Fi, udp): доступен" {
+	if text != "🟢 proxy (en0 Wi-Fi, udp): доступен (CONNECT 20 мс)" {
 		t.Fatalf("route text = %q", text)
 	}
 }
