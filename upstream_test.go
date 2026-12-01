@@ -55,6 +55,41 @@ func TestHandshakeSOCKS5OffersOnlyPasswordAuthWhenCredentialsSet(t *testing.T) {
 	}
 }
 
+func TestSendSOCKS5RequestUDPAssociateReturnsRelay(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+
+	type result struct {
+		host string
+		port uint16
+		err  error
+	}
+	resCh := make(chan result, 1)
+	go func() {
+		host, port, err := sendSOCKS5Request(client, 0x03, 0x01, "0.0.0.0", 0)
+		resCh <- result{host: host, port: port, err: err}
+	}()
+
+	req := make([]byte, 10)
+	if _, err := io.ReadFull(server, req); err != nil {
+		t.Fatalf("read UDP ASSOCIATE request: %v", err)
+	}
+	if !bytes.Equal(req, []byte{0x05, 0x03, 0x00, 0x01, 0, 0, 0, 0, 0, 0}) {
+		t.Fatalf("request = %v", req)
+	}
+	if _, err := server.Write([]byte{0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x1f, 0x90}); err != nil {
+		t.Fatalf("write UDP ASSOCIATE reply: %v", err)
+	}
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("sendSOCKS5Request error: %v", res.err)
+	}
+	if res.host != "127.0.0.1" || res.port != 8080 {
+		t.Fatalf("relay = %s:%d, want 127.0.0.1:8080", res.host, res.port)
+	}
+}
+
 func TestHandshakeSOCKS5RejectsNoAuthWhenCredentialsSet(t *testing.T) {
 	client, server := net.Pipe()
 	defer server.Close()
