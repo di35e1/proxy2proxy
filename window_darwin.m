@@ -410,7 +410,7 @@ void updateStatus(const char* localText, const char* remoteText, int udpAvailabl
             NSRange marker = [nsRemote rangeOfString:@", udp" options:NSBackwardsSearch];
             if (marker.location != NSNotFound) {
                 NSRange udpRange = NSMakeRange(marker.location + 2, 3);
-                NSColor *udpColor = udpAvailable ? [NSColor systemGreenColor] : [NSColor colorWithCalibratedRed:0.62 green:0.36 blue:0.42 alpha:1.0];
+                NSColor *udpColor = udpAvailable ? [NSColor colorWithCalibratedRed:0.45 green:0.72 blue:0.48 alpha:1.0] : [NSColor colorWithCalibratedRed:0.62 green:0.36 blue:0.42 alpha:1.0];
                 [remote addAttribute:NSForegroundColorAttributeName value:udpColor range:udpRange];
             }
             [remoteStatusLabel setAttributedStringValue:remote];
