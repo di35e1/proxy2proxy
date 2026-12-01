@@ -154,7 +154,7 @@ func handleClient(clientConn net.Conn) {
 
 	cfg, ifaceLabel := getCurrentConfigAndIface()
 	ifaceIdx := refreshSelectedInterface()
-	upstreamConn, preBuffered, err := connectUpstream(cfg, ifaceIdx, addrType, targetHost, targetPort)
+	upstreamConn, preBuffered, latency, err := connectUpstream(cfg, ifaceIdx, addrType, targetHost, targetPort)
 	if err != nil {
 		// Ошибка одного реального соединения может быть проблемой конкретного
 		// сайта, поэтому не красим статус сразу: активная проверка решит,
@@ -164,7 +164,7 @@ func handleClient(clientConn net.Conn) {
 		return
 	}
 	defer upstreamConn.Close()
-	markRouteSuccess(cfg, ifaceLabel, ifaceIdx, true)
+	markRouteSuccess(cfg, ifaceLabel, ifaceIdx, true, latency)
 
 	_ = clientConn.SetDeadline(time.Time{})
 	_ = upstreamConn.SetDeadline(time.Time{})

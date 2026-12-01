@@ -107,6 +107,23 @@ func refreshSelectedInterface() int {
 	return iface.Index
 }
 
+// addrsReady reports whether the interface has a usable IPv4 address.
+// Upstream dialing is IPv4-only, so an IPv6-only interface cannot carry
+// the route even when it is up.
+func addrsReady(addrs []net.Addr) bool {
+	for _, addr := range addrs {
+		ipNet, ok := addr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipNet.IP.To4()
+		if ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && !ip.IsUnspecified() {
+			return true
+		}
+	}
+	return false
+}
+
 func interfaceReady(iface *net.Interface) bool {
 	if (iface.Flags & net.FlagUp) == 0 {
 		return false
@@ -116,10 +133,5 @@ func interfaceReady(iface *net.Interface) bool {
 	if err != nil {
 		return false
 	}
-	for _, addr := range addrs {
-		if ipNet, ok := addr.(*net.IPNet); ok && !ipNet.IP.IsLoopback() && !ipNet.IP.IsLinkLocalUnicast() {
-			return true
-		}
-	}
-	return false
+	return addrsReady(addrs)
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -55,11 +56,13 @@ func parseStatusCheckTargets(raw []string) []statusTarget {
 
 func setRemoteCheckingStatus(text string) {
 	remoteChecking.Store(true)
+	remoteState.Store(dockStatusNone)
 	setWindowStatus(getLocalStatusLine(), text)
 }
 
 func setRemoteFinalStatus(text string, state int) {
 	remoteChecking.Store(false)
+	remoteState.Store(int32(state))
 	setWindowStatus(getLocalStatusLine(), text)
 	setDockBadgeStatus(state)
 }
@@ -74,31 +77,166 @@ func passiveSuccessFresh(cfg upstreamConfig, label string, idx int) bool {
 	return passiveSuccessFreshWithin(cfg, label, idx, passiveFreshWindow)
 }
 
-func markRouteSuccess(cfg upstreamConfig, label string, idx int, passive bool) {
-	wasFresh := passiveSuccessFresh(cfg, label, idx)
+func routeLatencyMedianLocked() (int64, bool) {
+	if routeLatencyCount == 0 || routeLatencyAt.IsZero() || time.Since(routeLatencyAt) >= latencyFreshWindow {
+		return 0, false
+	}
+	values := make([]int64, 0, routeLatencyCount)
+	for i := 0; i < routeLatencyCount; i++ {
+		values = append(values, routeLatencySamples[i])
+	}
+	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+	return values[len(values)/2], true
+}
 
-	if passive {
-		passiveSuccessMu.Lock()
+func routePingTextLocked(cfg upstreamConfig, label string) string {
+	if ms, ok := routeLatencyMedianLocked(); ok {
+		return fmt.Sprintf("🟢 %s (%s): доступен (%d мс)", cfg.label, label, ms)
+	}
+	return fmt.Sprintf("🟢 %s (%s): доступен", cfg.label, label)
+}
+
+func routeIdentityMatchesLocked(cfg upstreamConfig, label string, idx int) bool {
+	return passiveSuccessCfg == cfg && passiveSuccessLabel == label && passiveSuccessIdx == idx
+}
+
+func routeLatencyFresh(cfg upstreamConfig, label string, idx int) bool {
+	passiveSuccessMu.Lock()
+	defer passiveSuccessMu.Unlock()
+	if !routeIdentityMatchesLocked(cfg, label, idx) {
+		return false
+	}
+	_, ok := routeLatencyMedianLocked()
+	return ok
+}
+
+func syntheticPingDue(cfg upstreamConfig, label string, idx int) bool {
+	passiveSuccessMu.Lock()
+	defer passiveSuccessMu.Unlock()
+	if !routeIdentityMatchesLocked(cfg, label, idx) {
+		return true
+	}
+	if _, ok := routeLatencyMedianLocked(); ok {
+		return false
+	}
+	return lastSyntheticPingAt.IsZero() || time.Since(lastSyntheticPingAt) >= syntheticPingPeriod
+}
+
+func markSyntheticPingAttempt(cfg upstreamConfig, label string, idx int) {
+	passiveSuccessMu.Lock()
+	defer passiveSuccessMu.Unlock()
+	if !routeIdentityMatchesLocked(cfg, label, idx) {
 		passiveSuccessCfg = cfg
 		passiveSuccessLabel = label
 		passiveSuccessIdx = idx
-		passiveSuccessAt = time.Now()
-		passiveSuccessMu.Unlock()
+		routeLatencyCount = 0
+		routeLatencyNext = 0
+		routeLatencyAt = time.Time{}
+		lastPingTextAt = time.Time{}
+		lastPingTextMs = 0
+		lastStatusTargetIdx = 0
 	}
+	lastSyntheticPingAt = time.Now()
+}
 
-	if passive && routeStillCurrent(cfg, label, idx) {
-		// Если окно сейчас показывает "проверка связи", свежий реальный
-		// CONNECT должен сразу заменить её зелёным статусом, даже когда
-		// предыдущий успех для этого маршрута ещё считался свежим.
-		if !wasFresh || remoteChecking.Load() {
-			setRemoteFinalStatus(fmt.Sprintf("🟢 %s (%s): доступен", cfg.label, label), dockStatusGreen)
-		} else {
-			setDockBadgeStatus(dockStatusGreen)
+func updatePingStatus(cfg upstreamConfig, label string, idx int, forceText bool) {
+	if !routeStillCurrent(cfg, label, idx) {
+		return
+	}
+	// Переход в зелёный статус и замена "проверка связи" не ждут
+	// минутного троттлинга: троттлится только обновление цифры пинга,
+	// когда статус уже зелёный.
+	forceText = forceText || remoteChecking.Load() || remoteState.Load() != dockStatusGreen
+
+	passiveSuccessMu.Lock()
+	ms, hasMs := routeLatencyMedianLocked()
+	now := time.Now()
+	if !forceText && !lastPingTextAt.IsZero() && now.Sub(lastPingTextAt) < pingTextPeriod {
+		passiveSuccessMu.Unlock()
+		setDockBadgeStatus(dockStatusGreen)
+		return
+	}
+	if !forceText && hasMs && ms == lastPingTextMs && !lastPingTextAt.IsZero() {
+		passiveSuccessMu.Unlock()
+		setDockBadgeStatus(dockStatusGreen)
+		return
+	}
+	text := routePingTextLocked(cfg, label)
+	lastPingTextAt = now
+	if hasMs {
+		lastPingTextMs = ms
+	} else {
+		lastPingTextMs = 0
+	}
+	passiveSuccessMu.Unlock()
+	setRemoteFinalStatus(text, dockStatusGreen)
+}
+
+func markRouteSuccess(cfg upstreamConfig, label string, idx int, passive bool, latency time.Duration) {
+	passiveSuccessMu.Lock()
+	if !routeIdentityMatchesLocked(cfg, label, idx) {
+		passiveSuccessCfg = cfg
+		passiveSuccessLabel = label
+		passiveSuccessIdx = idx
+		routeLatencyCount = 0
+		routeLatencyNext = 0
+		routeLatencyAt = time.Time{}
+		lastSyntheticPingAt = time.Time{}
+		lastPingTextAt = time.Time{}
+		lastPingTextMs = 0
+		lastStatusTargetIdx = 0
+	}
+	if passive {
+		passiveSuccessAt = time.Now()
+	}
+	if latency > 0 {
+		routeLatencySamples[routeLatencyNext] = latency.Milliseconds()
+		routeLatencyNext = (routeLatencyNext + 1) % len(routeLatencySamples)
+		if routeLatencyCount < len(routeLatencySamples) {
+			routeLatencyCount++
+		}
+		routeLatencyAt = time.Now()
+	}
+	passiveSuccessMu.Unlock()
+
+	if passive {
+		updatePingStatus(cfg, label, idx, false)
+	}
+}
+
+func orderedStatusTargets() []statusTarget {
+	passiveSuccessMu.Lock()
+	start := lastStatusTargetIdx
+	passiveSuccessMu.Unlock()
+	if start < 0 || start >= len(statusCheckTargets) {
+		start = 0
+	}
+	targets := make([]statusTarget, 0, len(statusCheckTargets))
+	for i := 0; i < len(statusCheckTargets); i++ {
+		targets = append(targets, statusCheckTargets[(start+i)%len(statusCheckTargets)])
+	}
+	return targets
+}
+
+func rememberStatusTarget(target statusTarget) {
+	passiveSuccessMu.Lock()
+	defer passiveSuccessMu.Unlock()
+	for i, candidate := range statusCheckTargets {
+		if candidate == target {
+			lastStatusTargetIdx = i
+			return
 		}
 	}
 }
 
 func checkRemoteOnce() bool {
+	return checkRemote(false)
+}
+
+// checkRemote выполняет проверку маршрута. При force=true синтетическая
+// проверка запускается сразу: старт, смена маршрута и ошибка реального
+// соединения не должны ждать пятиминутный период обновления пинга.
+func checkRemote(force bool) bool {
 	statusCheckMu.Lock()
 	defer statusCheckMu.Unlock()
 
@@ -118,57 +256,51 @@ func checkRemoteOnce() bool {
 		return false
 	}
 
-	// Гибридная проверка: совсем свежий успешный реальный CONNECT уже
-	// доказывает, что текущий маршрут работает, поэтому синтетическую
-	// проверку в этом тике не делаем. Окно подавления короткое: без
-	// реального трафика активная проверка должна обновлять пинг каждые
-	// statusCheckPeriod, а не ждать passiveFreshWindow.
-	if passiveSuccessFreshWithin(cfg, label, idx, passiveSuppressWindow) {
-		if routeStillCurrent(cfg, label, idx) {
-			if remoteChecking.Load() {
-				setRemoteFinalStatus(fmt.Sprintf("🟢 %s (%s): доступен", cfg.label, label), dockStatusGreen)
-			} else {
-				setDockBadgeStatus(dockStatusGreen)
-			}
-		}
+	// Свежий замер от реального трафика уже доказывает маршрут и даёт
+	// пинг без синтетического CONNECT. Текст при этом обновляется не
+	// чаще pingTextPeriod, но переход в зелёный статус не задерживается.
+	if !force && routeLatencyFresh(cfg, label, idx) {
+		updatePingStatus(cfg, label, idx, false)
 		return true
 	}
 
-	// Активная часть: пробуем контрольные цели по очереди. Успех любой цели
-	// означает, что интерфейс, upstream и авторизация работают; одна
-	// заблокированная цель не должна красить статус в красный.
-	for _, target := range statusCheckTargets {
-		if passiveSuccessFresh(cfg, label, idx) {
-			if routeStillCurrent(cfg, label, idx) {
-				setRemoteFinalStatus(fmt.Sprintf("🟢 %s (%s): доступен", cfg.label, label), dockStatusGreen)
-			}
-			return true
-		}
+	// В зелёном состоянии синтетический пинг редкий. В красном состоянии
+	// или без свежего доказательства маршрута проверка идёт по обычному
+	// 30-секундному ритму, чтобы восстановление не ждало пять минут.
+	if !force && remoteState.Load() == dockStatusGreen && passiveSuccessFresh(cfg, label, idx) && !syntheticPingDue(cfg, label, idx) {
+		updatePingStatus(cfg, label, idx, false)
+		return true
+	}
+
+	markSyntheticPingAttempt(cfg, label, idx)
+	var lastErr error
+	for _, target := range orderedStatusTargets() {
 		start := time.Now()
 		conn, err := dialBound(cfg.proxyAddr, idx)
 		if err != nil {
+			lastErr = err
 			continue
 		}
 		if err := checkUpstreamHandshake(cfg, conn, target); err != nil {
 			conn.Close()
+			lastErr = err
 			continue
 		}
 		conn.Close()
 		if !routeStillCurrent(cfg, label, idx) {
-			// Маршрут сменился, пока шла проверка: её успех относится к старому
-			// маршруту. Возвращаем false, чтобы проверка повторилась для нового.
 			return false
 		}
-		ms := time.Since(start).Milliseconds()
-		markRouteSuccess(cfg, label, idx, false)
-		setRemoteFinalStatus(fmt.Sprintf("🟢 %s (%s): доступен (%d мс)", cfg.label, label, ms), dockStatusGreen)
+		rememberStatusTarget(target)
+		markRouteSuccess(cfg, label, idx, false, time.Since(start))
+		updatePingStatus(cfg, label, idx, true)
 		return true
 	}
 
-	if passiveSuccessFresh(cfg, label, idx) {
-		if routeStillCurrent(cfg, label, idx) {
-			setRemoteFinalStatus(fmt.Sprintf("🟢 %s (%s): доступен", cfg.label, label), dockStatusGreen)
-		}
+	if lastErr != nil {
+		log.Printf("status check via %s failed: %v", cfg.label, lastErr)
+	}
+	if !force && passiveSuccessFresh(cfg, label, idx) {
+		updatePingStatus(cfg, label, idx, false)
 		return true
 	}
 	if routeStillCurrent(cfg, label, idx) {
@@ -177,8 +309,24 @@ func checkRemoteOnce() bool {
 	return false
 }
 
+func requestStatusCheck() {
+	requestStatusCheckWith(func() bool { return checkRemote(true) })
+}
+
+func requestStatusCheckWith(check func() bool) {
+	if !statusCheckPending.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer statusCheckPending.Store(false)
+		if !check() {
+			ensureRetryLoop()
+		}
+	}()
+}
+
 func checkUpstreamHandshake(cfg upstreamConfig, conn net.Conn, target statusTarget) error {
-	_ = conn.SetDeadline(time.Now().Add(handshakeTimeout))
+	_ = conn.SetDeadline(time.Now().Add(statusHandshakeTimeout))
 
 	switch cfg.proxyType {
 	case "http":

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -36,30 +37,36 @@ func dialBound(addr string, ifaceIndex int) (net.Conn, error) {
 	return dialer.Dial("tcp4", addr)
 }
 
-func connectUpstream(cfg upstreamConfig, ifaceIdx int, addrType byte, targetHost string, targetPort uint16) (net.Conn, []byte, error) {
+func connectUpstream(cfg upstreamConfig, ifaceIdx int, addrType byte, targetHost string, targetPort uint16) (net.Conn, []byte, time.Duration, error) {
+	start := time.Now()
 	rawConn, err := dialBound(cfg.proxyAddr, ifaceIdx)
 	if err != nil {
-		_, label := getCurrentConfigAndIface()
-		if routeStillCurrent(cfg, label, ifaceIdx) {
-			setRemoteFinalStatus(fmt.Sprintf("🔴 %s (%s): нет связи", cfg.label, label), dockStatusRed)
-		}
-		ensureRetryLoop()
-		return nil, nil, err
+		log.Printf("upstream %s dial failed: %v", cfg.label, err)
+		requestStatusCheck()
+		return nil, nil, 0, err
 	}
 
 	_ = rawConn.SetDeadline(time.Now().Add(handshakeTimeout))
 
+	var conn net.Conn
+	var preBuffered []byte
 	switch cfg.proxyType {
 	case "http":
-		return handshakeHTTP(rawConn, cfg, targetHost, targetPort)
+		conn, preBuffered, err = handshakeHTTP(rawConn, cfg, targetHost, targetPort)
 
 	case "socks5":
-		return handshakeSOCKS5(rawConn, cfg, addrType, targetHost, targetPort)
+		conn, preBuffered, err = handshakeSOCKS5(rawConn, cfg, addrType, targetHost, targetPort)
 
 	default:
 		rawConn.Close()
-		return nil, nil, fmt.Errorf("неподдерживаемый тип прокси: %s", cfg.proxyType)
+		return nil, nil, 0, fmt.Errorf("неподдерживаемый тип прокси: %s", cfg.proxyType)
 	}
+	if err != nil {
+		log.Printf("upstream %s handshake failed: %v", cfg.label, err)
+		requestStatusCheck()
+		return nil, nil, 0, err
+	}
+	return conn, preBuffered, time.Since(start), nil
 }
 
 func handshakeHTTP(conn net.Conn, cfg upstreamConfig, targetHost string, targetPort uint16) (net.Conn, []byte, error) {
@@ -120,6 +127,10 @@ func handshakeSOCKS5(conn net.Conn, cfg upstreamConfig, addrType byte, targetHos
 
 	switch resp[1] {
 	case 0x00:
+		if hasAuth {
+			conn.Close()
+			return nil, nil, fmt.Errorf("удалённый SOCKS5 выбрал no-auth при заданных логине и пароле")
+		}
 	case 0x02:
 		if !hasAuth {
 			conn.Close()

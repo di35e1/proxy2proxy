@@ -12,16 +12,19 @@ import (
 )
 
 const (
-	ipBoundIf             = 25 // IP_BOUND_IF на macOS (Darwin)
-	handshakeTimeout      = 10 * time.Second
-	retryInterval         = 30 * time.Second
-	statusCheckPeriod     = 30 * time.Second
-	passiveSuppressWindow = 30 * time.Second
-	passiveFreshWindow    = 5 * time.Minute
-	sessionDebounce       = 100 * time.Millisecond
-	configFileName        = "config.json"
-	maxClientConns        = 512
-	acceptErrorDelay      = 100 * time.Millisecond
+	ipBoundIf              = 25 // IP_BOUND_IF на macOS (Darwin)
+	handshakeTimeout       = 10 * time.Second
+	statusHandshakeTimeout = 5 * time.Second
+	retryInterval          = 30 * time.Second
+	statusCheckPeriod      = 30 * time.Second
+	pingTextPeriod         = 1 * time.Minute
+	syntheticPingPeriod    = 5 * time.Minute
+	latencyFreshWindow     = 5 * time.Minute
+	passiveFreshWindow     = 5 * time.Minute
+	sessionDebounce        = 100 * time.Millisecond
+	configFileName         = "config.json"
+	maxClientConns         = 512
+	acceptErrorDelay       = 100 * time.Millisecond
 )
 
 var (
@@ -49,7 +52,17 @@ var (
 	passiveSuccessLabel  string
 	passiveSuccessIdx    int
 	passiveSuccessAt     time.Time
+	routeLatencySamples  [3]int64
+	routeLatencyCount    int
+	routeLatencyNext     int
+	routeLatencyAt       time.Time
+	lastSyntheticPingAt  time.Time
+	lastPingTextAt       time.Time
+	lastPingTextMs       int64
+	lastStatusTargetIdx  int
 	remoteChecking       atomic.Bool
+	remoteState          atomic.Int32
+	statusCheckPending   atomic.Bool
 	clientSlots          = make(chan struct{}, maxClientConns)
 	sessionMu            sync.Mutex
 	sessionGeneration    int64

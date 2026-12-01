@@ -54,3 +54,29 @@ func TestHandshakeSOCKS5OffersOnlyPasswordAuthWhenCredentialsSet(t *testing.T) {
 		t.Fatalf("handshake error: %v", err)
 	}
 }
+
+func TestHandshakeSOCKS5RejectsNoAuthWhenCredentialsSet(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+
+	errCh := make(chan error, 1)
+	go func() {
+		conn, _, err := handshakeSOCKS5(client, upstreamConfig{user: "u", pass: "p"}, 0x03, "example.com", 443)
+		if conn != nil {
+			conn.Close()
+		}
+		errCh <- err
+	}()
+
+	greeting := make([]byte, 3)
+	if _, err := io.ReadFull(server, greeting); err != nil {
+		t.Fatalf("read greeting: %v", err)
+	}
+	if _, err := server.Write([]byte{0x05, 0x00}); err != nil {
+		t.Fatalf("write no-auth choice: %v", err)
+	}
+
+	if err := <-errCh; err == nil {
+		t.Fatal("handshake accepted no-auth although credentials are set")
+	}
+}
