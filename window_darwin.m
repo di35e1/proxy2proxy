@@ -391,7 +391,7 @@ void updateLocalStatus(const char* localText) {
     });
 }
 
-void updateStatus(const char* localText, const char* remoteText) {
+void updateStatus(const char* localText, const char* remoteText, int udpAvailable) {
     NSString *nsLocal = [NSString stringWithUTF8String:localText];
     NSString *nsRemote = [NSString stringWithUTF8String:remoteText];
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -399,7 +399,21 @@ void updateStatus(const char* localText, const char* remoteText) {
             [localStatusLabel setStringValue:nsLocal];
         }
         if (remoteStatusLabel != nil) {
-            [remoteStatusLabel setStringValue:nsRemote];
+            NSColor *baseColor = [NSColor controlTextColor];
+            if (@available(macOS 10.14, *)) {
+                baseColor = [NSColor labelColor];
+            }
+            NSMutableAttributedString *remote = [[NSMutableAttributedString alloc] initWithString:nsRemote attributes:@{
+                NSFontAttributeName: [NSFont systemFontOfSize:13],
+                NSForegroundColorAttributeName: baseColor
+            }];
+            NSRange marker = [nsRemote rangeOfString:@", udp" options:NSBackwardsSearch];
+            if (marker.location != NSNotFound) {
+                NSRange udpRange = NSMakeRange(marker.location + 2, 3);
+                NSColor *udpColor = udpAvailable ? [NSColor systemGreenColor] : [NSColor colorWithCalibratedRed:0.62 green:0.36 blue:0.42 alpha:1.0];
+                [remote addAttribute:NSForegroundColorAttributeName value:udpColor range:udpRange];
+            }
+            [remoteStatusLabel setAttributedStringValue:remote];
         }
     });
 }

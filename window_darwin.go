@@ -12,7 +12,7 @@ void addInterfaceOption(const char* label, const char* bsdName, int selected);
 void addProxyOption(const char* label, int selected);
 void setWindowInfo(const char* infoText);
 void updateLocalStatus(const char* localText);
-void updateStatus(const char* localText, const char* remoteText);
+void updateStatus(const char* localText, const char* remoteText, int udpAvailable);
 void runEventLoop(void);
 void logUnified(const char* message);
 */
@@ -99,7 +99,11 @@ func setWindowStatus(localText, remoteText string) {
 	cRemote := C.CString(remoteText)
 	defer C.free(unsafe.Pointer(cLocal))
 	defer C.free(unsafe.Pointer(cRemote))
-	C.updateStatus(cLocal, cRemote)
+	udp := C.int(0)
+	if currentUDPAvailable() {
+		udp = C.int(1)
+	}
+	C.updateStatus(cLocal, cRemote, udp)
 }
 
 func runWindow() {

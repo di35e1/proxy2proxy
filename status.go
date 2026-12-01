@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -57,14 +58,118 @@ func parseStatusCheckTargets(raw []string) []statusTarget {
 func setRemoteCheckingStatus(text string) {
 	remoteChecking.Store(true)
 	remoteState.Store(dockStatusNone)
+	remoteTextMu.Lock()
+	lastRemoteText = text
+	remoteTextMu.Unlock()
 	setWindowStatus(getLocalStatusLine(), text)
 }
 
 func setRemoteFinalStatus(text string, state int) {
 	remoteChecking.Store(false)
 	remoteState.Store(int32(state))
+	remoteTextMu.Lock()
+	lastRemoteText = text
+	remoteTextMu.Unlock()
 	setWindowStatus(getLocalStatusLine(), text)
 	setDockBadgeStatus(state)
+}
+
+func displayRouteLabel(label string) string {
+	return label + ", udp"
+}
+
+func udpAvailableForRoute(cfg upstreamConfig, label string, idx int) bool {
+	udpProbeMu.Lock()
+	defer udpProbeMu.Unlock()
+	return udpProbeCfg == cfg && udpProbeLabel == label && udpProbeIdx == idx && udpProbeDone && udpAvailable
+}
+
+func currentUDPAvailable() bool {
+	cfg, label := getCurrentConfigAndIface()
+	idx := int(atomic.LoadInt64(&currentIfaceIndex))
+	return udpAvailableForRoute(cfg, label, idx)
+}
+
+func refreshRemoteText() {
+	remoteTextMu.Lock()
+	text := lastRemoteText
+	remoteTextMu.Unlock()
+	if text != "" {
+		setWindowStatus(getLocalStatusLine(), text)
+	}
+}
+
+func ensureUDPProbe(cfg upstreamConfig, label string, idx int) {
+	if idx <= 0 || cfg.proxyAddr == "" {
+		return
+	}
+	udpProbeMu.Lock()
+	if udpProbeCfg == cfg && udpProbeLabel == label && udpProbeIdx == idx && (udpProbeRunning || udpProbeDone) {
+		udpProbeMu.Unlock()
+		return
+	}
+	udpProbeCfg = cfg
+	udpProbeLabel = label
+	udpProbeIdx = idx
+	udpProbeRunning = true
+	udpProbeDone = false
+	udpAvailable = false
+	udpProbeMu.Unlock()
+
+	go func() {
+		available := probeUpstreamUDP(cfg, idx)
+		udpProbeMu.Lock()
+		if udpProbeCfg == cfg && udpProbeLabel == label && udpProbeIdx == idx {
+			udpProbeRunning = false
+			udpProbeDone = true
+			udpAvailable = available
+		}
+		udpProbeMu.Unlock()
+		if routeStillCurrent(cfg, label, idx) {
+			refreshRemoteText()
+		}
+	}()
+}
+
+func probeUpstreamUDP(cfg upstreamConfig, idx int) bool {
+	if cfg.proxyType != "socks5" {
+		return false
+	}
+	control, relayAddr, err := associateUpstreamUDP(cfg, idx)
+	if err != nil {
+		return false
+	}
+	defer control.Close()
+
+	udpConn, err := listenBoundUDP(idx)
+	if err != nil {
+		return false
+	}
+	defer udpConn.Close()
+
+	packet := []byte{0x00, 0x00, 0x00, 0x01, 1, 1, 1, 1, 0x00, 0x35}
+	packet = append(packet, 0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00)
+	packet = append(packet, 7)
+	packet = append(packet, "example"...)
+	packet = append(packet, 3)
+	packet = append(packet, "com"...)
+	packet = append(packet, 0x00, 0x00, 0x01, 0x00, 0x01)
+
+	_ = udpConn.SetDeadline(time.Now().Add(3 * time.Second))
+	if _, err := udpConn.WriteToUDP(packet, relayAddr); err != nil {
+		return false
+	}
+	buf := make([]byte, 2048)
+	n, _, err := udpConn.ReadFromUDP(buf)
+	if err != nil {
+		return false
+	}
+	headerLen, _, _, _, err := parseUDPHeader(buf[:n])
+	if err != nil || headerLen+4 > n {
+		return false
+	}
+	payload := buf[headerLen:n]
+	return payload[0] == 0x12 && payload[1] == 0x34 && payload[2]&0x80 != 0
 }
 
 func passiveSuccessFreshWithin(cfg upstreamConfig, label string, idx int, window time.Duration) bool {
@@ -91,9 +196,9 @@ func routeLatencyMedianLocked() (int64, bool) {
 
 func routePingTextLocked(cfg upstreamConfig, label string) string {
 	if ms, ok := routeLatencyMedianLocked(); ok {
-		return fmt.Sprintf("🟢 %s (%s): доступен (%d мс)", cfg.label, label, ms)
+		return fmt.Sprintf("🟢 %s (%s): доступен (%d мс)", cfg.label, displayRouteLabel(label), ms)
 	}
-	return fmt.Sprintf("🟢 %s (%s): доступен", cfg.label, label)
+	return fmt.Sprintf("🟢 %s (%s): доступен", cfg.label, displayRouteLabel(label))
 }
 
 func routeIdentityMatchesLocked(cfg upstreamConfig, label string, idx int) bool {
@@ -199,6 +304,7 @@ func markRouteSuccess(cfg upstreamConfig, label string, idx int, passive bool, l
 	}
 	passiveSuccessMu.Unlock()
 
+	ensureUDPProbe(cfg, label, idx)
 	if passive {
 		updatePingStatus(cfg, label, idx, false)
 	}
@@ -304,7 +410,7 @@ func checkRemote(force bool) bool {
 		return true
 	}
 	if routeStillCurrent(cfg, label, idx) {
-		setRemoteFinalStatus(fmt.Sprintf("🔴 %s (%s): нет связи", cfg.label, label), dockStatusRed)
+		setRemoteFinalStatus(fmt.Sprintf("🔴 %s (%s): нет связи", cfg.label, displayRouteLabel(label)), dockStatusRed)
 	}
 	return false
 }

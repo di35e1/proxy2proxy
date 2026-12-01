@@ -60,6 +60,15 @@ var (
 	lastPingTextAt       time.Time
 	lastPingTextMs       int64
 	lastStatusTargetIdx  int
+	udpProbeMu           sync.Mutex
+	udpProbeCfg          upstreamConfig
+	udpProbeLabel        string
+	udpProbeIdx          int
+	udpProbeRunning      bool
+	udpProbeDone         bool
+	udpAvailable         bool
+	remoteTextMu         sync.Mutex
+	lastRemoteText       string
 	remoteChecking       atomic.Bool
 	remoteState          atomic.Int32
 	statusCheckPending   atomic.Bool
@@ -255,7 +264,7 @@ func switchProxy(index int) {
 
 	setWindowInfo(formatRouteInfo(globalListenAddr, cfg, ifaceLabel))
 	closeActiveSessions()
-	setRemoteCheckingStatus(fmt.Sprintf("⏳ Проверка %s (%s)...", cfg.label, ifaceLabel))
+	setRemoteCheckingStatus(fmt.Sprintf("⏳ Проверка %s (%s)...", cfg.label, displayRouteLabel(ifaceLabel)))
 	if !checkRemoteOnce() {
 		ensureRetryLoop()
 	}

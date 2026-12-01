@@ -50,6 +50,14 @@ func resetRouteLatencyForTest() {
 	lastPingTextAt = time.Time{}
 	lastPingTextMs = 0
 	lastStatusTargetIdx = 0
+	udpProbeMu.Lock()
+	udpProbeCfg = upstreamConfig{}
+	udpProbeLabel = ""
+	udpProbeIdx = 0
+	udpProbeRunning = false
+	udpProbeDone = false
+	udpAvailable = false
+	udpProbeMu.Unlock()
 }
 
 func TestRouteLatencyMedian(t *testing.T) {
@@ -90,6 +98,45 @@ func TestSyntheticPingDueThrottle(t *testing.T) {
 
 	if !syntheticPingDue(cfg, "Wi-Fi", 7) {
 		t.Fatal("synthetic ping is not due after syntheticPingPeriod")
+	}
+}
+
+func TestRoutePingTextIncludesUDPIndicator(t *testing.T) {
+	resetRouteLatencyForTest()
+	defer resetRouteLatencyForTest()
+
+	cfg := upstreamConfig{label: "proxy"}
+	passiveSuccessMu.Lock()
+	text := routePingTextLocked(cfg, "en0 Wi-Fi")
+	passiveSuccessMu.Unlock()
+
+	if text != "🟢 proxy (en0 Wi-Fi, udp): доступен" {
+		t.Fatalf("route text = %q", text)
+	}
+}
+
+func TestUDPAvailableForRoute(t *testing.T) {
+	resetRouteLatencyForTest()
+	defer resetRouteLatencyForTest()
+
+	cfg := upstreamConfig{label: "proxy", proxyAddr: "127.0.0.1:1080"}
+	if udpAvailableForRoute(cfg, "Wi-Fi", 7) {
+		t.Fatal("UDP is available before probe")
+	}
+
+	udpProbeMu.Lock()
+	udpProbeCfg = cfg
+	udpProbeLabel = "Wi-Fi"
+	udpProbeIdx = 7
+	udpProbeDone = true
+	udpAvailable = true
+	udpProbeMu.Unlock()
+
+	if !udpAvailableForRoute(cfg, "Wi-Fi", 7) {
+		t.Fatal("UDP is not available after successful probe")
+	}
+	if udpAvailableForRoute(cfg, "Ethernet", 7) {
+		t.Fatal("UDP state leaked to another route")
 	}
 }
 
