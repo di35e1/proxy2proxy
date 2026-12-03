@@ -1,3 +1,7 @@
+For those who couldn't handle Russian: [the English version is here](README_EN.md).
+
+Srpska verzija: [README_SR.md](README_SR.md).
+
 # Руководство по локальному SOCKS5-шлюзу `proxy2proxy`
 
 ## 1. Назначение и архитектура
